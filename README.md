@@ -106,7 +106,7 @@ pytest                           # pruebas del paquete
 jupyter lab                      # abrir los notebooks
 ```
 
-Los notebooks leen los datos desde `datos/`, así que entregan los mismos resultados sin conexión. Para actualizarlos, cada función de carga acepta `actualizar=True`. Actualizar los datos de la CMF y del Banco Central requiere claves gratuitas de sus APIs, guardadas en un archivo `.env` que git ignora, con las líneas `CMF_API_KEY=...` y `BCCH_TOKEN=...`.
+Los notebooks leen los datos desde `datos/`, así que entregan los mismos resultados sin conexión. Para actualizarlos, cada función de carga acepta `actualizar=True`. Actualizar los datos de la CMF, del Banco Central y de FRED requiere claves gratuitas de sus APIs, guardadas en un archivo `.env` que git ignora, con las líneas `CMF_API_KEY=...`, `BCCH_TOKEN=...` y `FRED_API_KEY=...`. La clave de FRED se pide en fredaccount.stlouisfed.org; sin ella, FRED rechaza la descarga directa.
 
 ## Fuentes de datos
 

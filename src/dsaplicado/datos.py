@@ -6,6 +6,8 @@ reproducibles aunque la fuente cambie o no haya conexión.
 
 from __future__ import annotations
 
+import os
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -128,21 +130,87 @@ def cargar_indicador(
 
 
 URL_FRED = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={serie}"
+URL_FRED_API = "https://api.stlouisfed.org/fred/series/observations"
 
 
-def cargar_fred(serie: str, carpeta: str | Path, actualizar: bool = False) -> pd.Series:
-    """Serie de la base FRED de la Reserva Federal de St. Louis, sin clave, con caché en CSV."""
-    ruta = Path(carpeta) / f"fred_{serie}.csv"
-    if ruta.exists() and not actualizar:
-        return pd.read_csv(ruta, index_col="fecha", parse_dates=True)[serie]
+class ErrorFRED(RuntimeError):
+    """Error al descargar una serie de FRED. El mensaje nunca incluye la clave."""
+
+
+def leer_clave_fred(raiz: str | Path | None = None) -> str | None:
+    """Clave gratuita de la API de FRED, o None si no hay.
+
+    Se lee desde la variable de entorno FRED_API_KEY o desde la línea
+    FRED_API_KEY de un archivo .env, buscado desde ``raiz`` (por defecto, la
+    carpeta actual) hacia arriba hasta la raíz del repositorio. Se solicita en
+    fredaccount.stlouisfed.org.
+    """
+    if os.environ.get("FRED_API_KEY"):
+        return os.environ["FRED_API_KEY"].strip()
+    actual = Path(raiz or Path.cwd()).resolve()
+    for carpeta in (actual, *actual.parents):
+        ruta = carpeta / ".env"
+        if ruta.exists():
+            coincidencia = re.search(r"^\s*FRED_API_KEY\s*=\s*(\S+)", ruta.read_text(encoding="utf-8-sig"), re.M)
+            if coincidencia:
+                return coincidencia.group(1).strip("\"'")
+        if (carpeta / "pyproject.toml").exists():
+            break
+    return None
+
+
+def parsear_fred_api(respuesta: dict, serie: str) -> pd.Series:
+    """Convierte la respuesta JSON de la API de FRED en una serie, sin los días sin dato («.»)."""
+    observaciones = pd.DataFrame(respuesta.get("observations") or [], columns=["date", "value"])
+    valores = pd.to_numeric(observaciones["value"], errors="coerce")
+    fechas = pd.DatetimeIndex(pd.to_datetime(observaciones["date"]), name="fecha")
+    return pd.Series(valores.to_numpy(dtype=float), index=fechas, name=serie).dropna().sort_index()
+
+
+def _descargar_fred_api(serie: str, clave: str) -> pd.Series:
+    parametros = {"series_id": serie, "api_key": clave, "file_type": "json"}
+    try:
+        resp = requests.get(URL_FRED_API, params=parametros, timeout=60)
+    except requests.RequestException as error:
+        raise ErrorFRED(f"Falló la conexión con la API de FRED al pedir {serie}: {type(error).__name__}") from None
+    try:
+        respuesta = resp.json()
+    except ValueError:
+        respuesta = {}
+    if resp.status_code != 200:
+        detalle = str(respuesta.get("error_message", "")).replace(clave, "***")
+        raise ErrorFRED(f"La API de FRED respondió {resp.status_code} al pedir {serie}. {detalle}".strip())
+    return parsear_fred_api(respuesta, serie)
+
+
+def _descargar_fred_csv(serie: str) -> pd.Series:
     import io
 
-    resp = requests.get(URL_FRED.format(serie=serie), timeout=60)
-    resp.raise_for_status()
+    try:
+        resp = requests.get(URL_FRED.format(serie=serie), timeout=60)
+        resp.raise_for_status()
+    except requests.RequestException as error:
+        raise ErrorFRED(
+            f"FRED rechazó la descarga directa de {serie} ({type(error).__name__}). "
+            "Agrega la clave gratuita FRED_API_KEY, que se pide en fredaccount.stlouisfed.org."
+        ) from None
     tabla = pd.read_csv(io.StringIO(resp.text), na_values=".")
     tabla.columns = ["fecha", serie]
     tabla["fecha"] = pd.to_datetime(tabla["fecha"])
-    serie_limpia = tabla.set_index("fecha")[serie].dropna()
+    return tabla.set_index("fecha")[serie].dropna()
+
+
+def cargar_fred(serie: str, carpeta: str | Path, actualizar: bool = False) -> pd.Series:
+    """Serie de la base FRED de la Reserva Federal de St. Louis, con caché en CSV.
+
+    Con la clave FRED_API_KEY usa la API oficial. Sin clave intenta la descarga
+    directa en CSV, que FRED rechazaba a los programas en diciembre de 2026.
+    """
+    ruta = Path(carpeta) / f"fred_{serie}.csv"
+    if ruta.exists() and not actualizar:
+        return pd.read_csv(ruta, index_col="fecha", parse_dates=True)[serie]
+    clave = leer_clave_fred()
+    serie_limpia = _descargar_fred_api(serie, clave) if clave else _descargar_fred_csv(serie)
     ruta.parent.mkdir(parents=True, exist_ok=True)
     serie_limpia.to_csv(ruta)
     return serie_limpia
